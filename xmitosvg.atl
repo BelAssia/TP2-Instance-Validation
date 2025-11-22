@@ -1,0 +1,217 @@
+query xmitosvg = LDP!Processus.allInstances()->
+    collect(p | p.generateCompleteSVG().writeTo('/tp2/output/processus_atl_query.svg'));
+
+-- ============================================================================
+-- HELPER : generateCompleteSVG
+-- Génère la structure complète du document SVG incluant :
+--               - L'en-tête XML avec la déclaration d'encodage
+--               - La balise SVG racine avec les dimensions
+--               - Les définitions (marqueurs de flèches)
+--               - Les styles CSS
+--               - Tous les éléments graphiques (début, activités, fin, flèches)
+-- ============================================================================
+helper context LDP!Processus def: generateCompleteSVG(): String =
+    '<?xml version="1.0" encoding="UTF-8"?>\n' +
+    '<svg xmlns="http://www.w3.org/2000/svg" width="2000" height="400">\n' +
+    self.generateDefs() +
+    self.generateStyles() +
+    self.generateElements() +
+    '</svg>';
+
+-- ============================================================================
+-- HELPER : generateDefs
+-- Génère la section <defs> contenant les marqueurs réutilisables.
+--               Définit un marqueur de flèche (triangle noir) qui sera utilisé
+--               pour indiquer le sens du flux entre les activités.
+-- ============================================================================
+helper context LDP!Processus def: generateDefs(): String =
+    '  <defs>\n' +
+    '    <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto">\n' +
+    '      <path d="M0,0 L0,6 L9,3 z" fill="black"/>\n' +
+    '    </marker>\n' +
+    '  </defs>\n';
+
+-- ============================================================================
+-- HELPER : generateStyles
+-- Génère la section <style> définissant les styles CSS pour
+--               les éléments textuels du diagramme (police Verdana, taille 14px).
+-- ============================================================================
+helper context LDP!Processus def: generateStyles(): String =
+    '  <style>\n' +
+    '    .text { font-family: Verdana; font-size: 14px; }\n' +
+    '  </style>\n';
+
+-- ============================================================================
+-- HELPER : generateElements
+-- Génère tous les éléments visuels du processus :
+--               1. Récupère les éléments ordonnés (début -> activités -> fin)
+--               2. Définit les paramètres de positionnement (position de départ,
+--                  coordonnée Y, espacement horizontal)
+--               3. Appelle la fonction récursive pour générer chaque élément
+--                  et les flèches de connexion
+-- ============================================================================
+helper context LDP!Processus def: generateElements(): String =
+    let orderedElements : Sequence(OclAny) = self.getOrderedElements() in
+    let startX : Integer = 100 in
+    let y : Integer = 200 in
+    let spacing : Integer = 180 in
+    self.generateElementsRecursive(orderedElements, 0, startX, y, spacing, '');
+
+-- ============================================================================
+-- HELPER : generateElementsRecursive
+-- Parcourt la liste des éléments et génère
+--               pour chacun :
+--               1. Sa représentation graphique (cercle ou rectangle)
+--               2. Une flèche vers l'élément suivant (sauf pour le dernier)
+--               Cas de base : Quand tous les éléments sont traités (index >= taille)
+--               Cas récursif : Traite l'élément courant puis appel récursif
+-- ============================================================================
+helper context LDP!Processus def: generateElementsRecursive(elements : Sequence(OclAny), index : Integer, startX : Integer, y : Integer, spacing : Integer, result : String): String =
+    if index >= elements->size() then
+        -- Cas de base : tous les éléments ont été traités
+        result
+    else
+        -- Récupération de l'élément courant (index + 1 car les séquences ATL commencent à 1)
+        let elem : OclAny = elements->at(index + 1) in
+        -- Calcul de la position X centrale de l'élément
+        let centerX : Integer = startX + index * spacing in
+        -- Génération du code SVG pour l'élément courant
+        let svg : String = result + self.generateElement(elem, centerX, y) in
+        -- Ajout d'une flèche vers l'élément suivant si ce n'est pas le dernier
+        let svgWithArrow : String = 
+            if index < elements->size() - 1 then
+                svg + self.generateArrow(elem, elements->at(index + 2), centerX, startX + (index + 1) * spacing, y)
+            else
+                svg
+            endif in
+        -- Appel récursif avec l'index suivant et le résultat mis à jour
+        self.generateElementsRecursive(elements, index + 1, startX, y, spacing, svgWithArrow)
+    endif;
+
+-- ============================================================================
+-- HELPER : getOrderedElements
+-- Construit une séquence ordonnée des éléments du processus en
+--               suivant le flux d'exécution :
+--               1. Commence par le pseudo-état Debut
+--               2. Suit la chaîne des activités via la relation 'suivante'
+--               3. Termine par le pseudo-état Fin
+--               Cette séquence représente l'ordre d'exécution du processus.
+-- ============================================================================
+helper context LDP!Processus def: getOrderedElements(): Sequence(OclAny) =
+    -- Récupération de la première activité référencée par le début
+    let firstActivity : LDP!Activite = self.debut.reference in
+    -- Parcours récursif de toutes les activités suivantes
+    let orderedActivities : Sequence(LDP!Activite) = firstActivity.getAllFollowing() in
+    -- Construction de la séquence complète : Debut + Activités + Fin
+    Sequence{self.debut}->union(orderedActivities)->union(Sequence{self.fin});
+
+-- ============================================================================
+-- HELPER : getAllFollowing
+-- Fonction récursive qui construit une séquence contenant
+--               l'activité courante et toutes ses activités suivantes en
+--               parcourant la relation 'suivante'.
+--               Cas de base : L'activité n'a pas de suivante (activité finale)
+--               Cas récursif : Ajoute l'activité courante et appel récursif
+--                             sur l'activité suivante
+-- ============================================================================
+helper context LDP!Activite def: getAllFollowing(): Sequence(LDP!Activite) =
+    if self.suivante.oclIsUndefined() then
+        -- Cas de base : activité finale, retourne seulement elle-même
+        Sequence{self}
+    else
+        -- Cas récursif : ajoute l'activité courante et ses suivantes
+        Sequence{self}->union(self.suivante.getAllFollowing())
+    endif;
+
+-- ============================================================================
+-- HELPER : generateElement
+-- Génère la représentation SVG appropriée selon le type d'élément :
+--               - Debut : Cercle blanc avec le label "Start"
+--               - Fin   : Cercle blanc avec le label "End"
+--               - Activite : Rectangle arrondi bleu ciel avec le nom de l'activité
+-- ============================================================================
+helper context LDP!Processus def: generateElement(elem : OclAny, centerX : Integer, y : Integer): String =
+    if elem.oclIsTypeOf(LDP!Debut) then
+        -- Pseudo-état de début : cercle blanc
+        self.generateCircle(centerX, y, 30, 'white', 'Start')
+    else if elem.oclIsTypeOf(LDP!Fin) then
+        -- Pseudo-état de fin : cercle blanc
+        self.generateCircle(centerX, y, 30, 'white', 'End')
+    else
+        -- Activité : rectangle arrondi bleu ciel avec le nom
+        self.generateRect(centerX - 50, y - 25, 100, 50, 'skyblue', 10, elem.nom)
+    endif endif;
+
+-- ============================================================================
+-- HELPER : generateCircle
+-- Génère un cercle SVG avec bordure noire et un texte centré.
+--               Utilisé pour représenter les pseudo-états Debut et Fin.
+-- ============================================================================
+helper context LDP!Processus def: generateCircle(cx : Integer, cy : Integer, r : Integer, color : String, label : String): String =
+    '  <circle cx="' + cx.toString() + '" cy="' + cy.toString() + '" r="' + r.toString() + 
+    '" fill="' + color + '" stroke="black"/>\n' +
+    '  <text class="text" x="' + cx.toString() + '" y="' + (cy + 5).toString() + 
+    '" text-anchor="middle">' + label + '</text>\n';
+
+-- ============================================================================
+-- HELPER : generateRect
+-- Génère un rectangle SVG avec coins arrondis, bordure noire,
+--               et un texte centré. Utilisé pour représenter les activités.
+--               Le texte est échappé pour éviter les problèmes avec les 
+--               caractères spéciaux XML.
+-- ============================================================================
+helper context LDP!Processus def: generateRect(x : Integer, y : Integer, width : Integer, height : Integer, color : String, rx : Integer, label : String): String =
+    '  <rect x="' + x.toString() + '" y="' + y.toString() + 
+    '" width="' + width.toString() + '" height="' + height.toString() + 
+    '" fill="' + color + '" stroke="black" rx="' + rx.toString() + '"/>\n' +
+    '  <text class="text" x="' + (x + width / 2).toString() + '" y="' + (y + height / 2 + 5).toString() + 
+    '" text-anchor="middle">' + self.escapeXml(label) + '</text>\n';
+
+-- ============================================================================
+-- HELPER : generateArrow
+-- Génère une ligne SVG avec un marqueur de flèche à l'extrémité.
+--               Calcule les points de départ et d'arrivée en fonction du type
+--               d'élément (cercle ou rectangle) pour que la flèche parte du
+--               bord de l'élément source et arrive au bord de l'élément destination.
+--               - Pour les cercles (Debut/Fin) : décalage de 30 pixels (rayon)
+--               - Pour les rectangles (Activite) : décalage de 50 pixels (demi-largeur)
+-- ============================================================================
+helper context LDP!Processus def: generateArrow(elem1 : OclAny, elem2 : OclAny, x1Center : Integer, x2Center : Integer, y : Integer): String =
+    -- Calcul du point de départ (bord droit de l'élément source)
+    let x1 : Integer = 
+        if elem1.oclIsTypeOf(LDP!Debut) or elem1.oclIsTypeOf(LDP!Fin) then
+            x1Center + 30  -- Cercle : centre + rayon
+        else
+            x1Center + 50  -- Rectangle : centre + demi-largeur
+        endif in
+    -- Calcul du point d'arrivée (bord gauche de l'élément destination)
+    let x2 : Integer = 
+        if elem2.oclIsTypeOf(LDP!Debut) or elem2.oclIsTypeOf(LDP!Fin) then
+            x2Center - 30  -- Cercle : centre - rayon
+        else
+            x2Center - 50  -- Rectangle : centre - demi-largeur
+        endif in
+    -- Génération de la ligne avec le marqueur de flèche
+    '  <line x1="' + x1.toString() + '" y1="' + y.toString() + 
+    '" x2="' + x2.toString() + '" y2="' + y.toString() + 
+    '" stroke="black" stroke-width="1.5" marker-end="url(#arrow)" />\n';
+
+-- ============================================================================
+-- HELPER : escapeXml
+-- Échappe les caractères spéciaux XML pour éviter les erreurs
+--               de parsing dans le fichier SVG généré. Remplace :
+--               - & par &amp;
+--               - < par &lt;
+--               - > par &gt;
+--               - " par &quot;
+--               - ' par &apos;
+--               Cette fonction est essentielle pour garantir la validité du
+--               document XML/SVG généré, particulièrement si les noms d'activités
+--               contiennent des caractères spéciaux.
+-- ============================================================================
+helper context LDP!Processus def: escapeXml(s : String): String =
+    s.replaceAll('&', '&amp;')
+     .replaceAll('<', '&lt;')
+     .replaceAll('>', '&gt;')
+     .replaceAll('"', '&quot;')
+     .replaceAll('\'', '&apos;');
